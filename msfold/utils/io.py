@@ -68,7 +68,7 @@ def write_samples_csv(samples, output_dir: str, filename: str = "samples.csv"):
     filepath = os.path.join(output_dir, filename)
     fieldnames = [
         "sample_id", "replica_id", "step", "temperature",
-        "nll", "sll", "ptm", "plddt", "structure_path",
+        "nll", "sll", "ptm", "plddt", "structure_path", "frame"
     ]
     # Only write fields that are present
     present = [k for k in fieldnames if k in samples[0]]
