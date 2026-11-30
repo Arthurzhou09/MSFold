@@ -163,7 +163,7 @@ def sample_from_sequence(
         )
 
     # --- Sampling loop ---
-    samples_block = []
+    samples_block = [] # TODO: store CVs for each sample, to track the biasing we do,  STORE V_k(s_k) for each step so we can update it.
     samples_file_list = []
 
     with torch.no_grad():
@@ -199,6 +199,7 @@ def sample_from_sequence(
                     temp_levels,
                     batch_nn_index=batch_nn_index,
                 )
+                # return V_k
             else:
                 batch_adaptive_gibbs_step(
                     client,
@@ -208,6 +209,9 @@ def sample_from_sequence(
                 )
 
             # Block exchange
+            # use plls tilted by V_k to determine swap 
+            # we swap onlt the swap_blokc_num blocks
+            # TODO: pass V function, and MLP
             alpha_current, swap_bool = swap_block_state(
                 batch_protein_all_levels,
                 batch_nn_index,
@@ -216,6 +220,13 @@ def sample_from_sequence(
                 client=client,
                 temp=temp_levels,
             )
+            #TODO: return the post-block swap CV states to deposit hills.
+
+            # Gaussian hill add to Cv space centered at (s_k) to get v_k+1:
+            #   V_k+1 = V_k + Gaussian_hill_function_thing(V_k(s_k))
+            # TODO: make the biasing function
+
+            #TODO: Store V_k across steps
 
             if step % 2 == 0:
                 accept_ratio[::2] = alpha_current[::2]

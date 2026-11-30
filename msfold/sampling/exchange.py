@@ -130,6 +130,10 @@ def swap_block_state(protein, batch_nn_index, step, swap_block_nums, client, tem
         else:
             swap_bool[current_level - 1] = 0
 
+        # get the CV of the new (potentially) swapped states
+        # return it so we know how to deposit the potential energy in CV space
+
+
     return alpha_current, swap_bool
 
 
@@ -200,8 +204,8 @@ def swap_state(protein, distribution):
             )
         )
 
-        original_log_prob = higher_higher + lower_lower
-        swapped_log_prob = higher_lower + lower_higher
+        original_log_prob = higher_higher + lower_lower # tilt by biasing density
+        swapped_log_prob = higher_lower + lower_higher # same
 
         regu_term = sequence_length * torch.log(
             torch.tensor(4096, device=original_log_prob.device)

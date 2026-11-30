@@ -41,6 +41,14 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     )
     batch_idx = torch.arange(batch_size, device=protein.structure.device)
 
+    # compute the current bias energy of the protein: (N_replicas)
+    # Draw samples from /pi_i,k for the ith sample in the kth iteration:
+    #  /pi_i,k(x) propr. p_i(x) * exp(-V_k(epsilon(x))
+    # Here, V_k is the bias potential and epsilon(x) (= MLP(x) = s_k) is the CV value.
+    # In well tempered metadynamics, V_k is updated as:
+    #   V_k+1 = V_k + beta_k(w) for each sample with a center at MLP(x_k).
+    
+
     for i in range(seq_len - 2):
         j = update_order[:, i].to(batch_nn_index.device)
 
@@ -49,6 +57,8 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         )
 
         batch_idx_expanded = batch_idx.unsqueeze(1).expand_as(all_position_index)
+
+        #old_protein = protein.structure[batch_idx_expanded, all_position_index + 1].clone() - save block being updated before masking
         protein.structure[batch_idx_expanded, all_position_index + 1] = (
             C.STRUCTURE_MASK_TOKEN
         )
@@ -69,6 +79,24 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         samples_2d = torch.multinomial(probs_2d, num_samples=1)
         new_state = samples_2d.reshape(b, m)
         protein.structure[batch_idx_expanded, all_position_index + 1] = new_state
+
+        # compute the CV for each proposed replica
+        # s_k = MLP(x_k) where x_k is the current state of the kth replica
+        # The block gets proposed from the well-tempered position marginals of a single masked forward:
+        #       alpha =  min(1,
+        #                    p_i(x'|)*exp(-V_k(s_k))*Q(x|x') 
+        #                  / p_i(x|)*exp(-V_k(s_k))*Q(x'|x)
+        #                   )
+        # Q(x|x') = pi(x|x') ... since they sample from the same pesudo distribution (product of marginals).
+
+        # now, both the new bias and old one are computed. We can do metropolis acceptnace of which replicas in the ensemble to keep.
+
+        # Acceptance ratio of a intrareplica gibbs step: 
+        #       alpha = min(1, exp(-(V_k(s_k+1) - V_k(s_k))) (N_replicas, blocksize)
+        # Update the conformation using alpha
+        #       yes_or_no = random_uniform(batch) < alpha # pick each idx with prob alpha
+        # Update the ensemble (revert the rejected ones to the old state)
+        #   protein.structure[batch_idx_expanded, all_position_index + 1] = torch.where(yes_or_no, new_state, old_state)
 
     distribution = torch.softmax(
         step_logits / temp.unsqueeze(1).unsqueeze(2), dim=-1
