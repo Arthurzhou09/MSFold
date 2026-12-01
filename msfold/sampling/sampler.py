@@ -141,6 +141,21 @@ def sample_from_sequence(
         for _ in range(temp_nums)
     ]
 
+    # !!!
+    # IGNORE THE SWAPBLOCKSTATE - this is the simplest case. Choose a single temperature (good one). After gibs step x times, update the hills (we need x samples to sample the hills), can use parrallel tracks to save time.
+    # # save the output samples after each round of MD + CV space stuff. 
+    # 
+    # 
+    # 1) use esm protein ecndoing with just sequnce as the true P(X') (do this once and store it and use as the true P(X') for all the replicas). ALso need to replace their P_new and p_old with our P(x') (consistancy).
+    # 2) just use the bias
+    # you will also need a second hill (besides the Guassian hill for WT-MD) that constraints samples to the predetermined distribution of secondary structures so that sampled structures are not weird and and unfolded. 
+    # Add a probability that decays as you move away from the target distirbution.
+    # e^(new_structe - old_Structure)
+
+    # condition = mutiple the bolck of 16 logits. 
+    # there should be 4 things you need for num and denom.
+
+
     for i in range(temp_nums):
         protein_all_levels[i].structure = samples[i]
         protein_all_levels[i].structure[0] = C.STRUCTURE_BOS_TOKEN
@@ -212,6 +227,8 @@ def sample_from_sequence(
             # use plls tilted by V_k to determine swap 
             # we swap onlt the swap_blokc_num blocks
             # TODO: pass V function, and MLP
+
+
             alpha_current, swap_bool = swap_block_state(
                 batch_protein_all_levels,
                 batch_nn_index,

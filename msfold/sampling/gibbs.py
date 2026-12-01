@@ -47,6 +47,9 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     # Here, V_k is the bias potential and epsilon(x) (= MLP(x) = s_k) is the CV value.
     # In well tempered metadynamics, V_k is updated as:
     #   V_k+1 = V_k + beta_k(w) for each sample with a center at MLP(x_k).
+
+
+    # Gaussian around the mode of the secondary structure. 
     
 
     for i in range(seq_len - 2):
