@@ -147,10 +147,12 @@ def sample_from_sequence(
     # 
     # 
     # 1) use esm protein ecndoing with just sequnce as the true P(X') (do this once and store it and use as the true P(X') for all the replicas). ALso need to replace their P_new and p_old with our P(x') (consistancy).
-    # 2) just use the bias
+    # 2) just use the bias (the P(X) and P(x') cancel out with the p(x'|x) and p(x|x') so you left with the MLP biasing and the constant  biasing)
     # you will also need a second hill (besides the Guassian hill for WT-MD) that constraints samples to the predetermined distribution of secondary structures so that sampled structures are not weird and and unfolded. 
     # Add a probability that decays as you move away from the target distirbution.
     # e^(new_structe - old_Structure)
+
+    #min(1, p(x|x') P_ESM(x') * p_bais(MLP(x')) p_ss(x') / (same but with x and x' swapped))
 
     # condition = mutiple the bolck of 16 logits. 
     # there should be 4 things you need for num and denom.

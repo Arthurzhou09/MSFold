@@ -87,10 +87,9 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         # s_k = MLP(x_k) where x_k is the current state of the kth replica
         # The block gets proposed from the well-tempered position marginals of a single masked forward:
         #       alpha =  min(1,
-        #                    p_i(x'|)*exp(-V_k(s_k))*Q(x|x') 
-        #                  / p_i(x|)*exp(-V_k(s_k))*Q(x'|x)
+        #                    p_i(x'|x)*exp(-V_k(s_k))*Q(x|x') 
+        #                  / p_i(x|x')*exp(-V_k(s_k))*Q(x'|x)
         #                   )
-        # Q(x|x') = pi(x|x') ... since they sample from the same pesudo distribution (product of marginals).
 
         # now, both the new bias and old one are computed. We can do metropolis acceptnace of which replicas in the ensemble to keep.
 
