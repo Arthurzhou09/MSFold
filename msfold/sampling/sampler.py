@@ -32,6 +32,28 @@ from biotite.structure import AtomArray, stack
 logger = logging.getLogger(__name__)
 
 
+#  $ V_{\mathrm{meta}}$ is constructed as a sum of $ N_{\mathrm{cv}}$ -dimensional repulsive Gaussian ``hills'', whose height is a chosen energy constant
+
+
+# for the V+K+1 step,
+# smaple a protein
+# convert to CV space, and update update 'centers' array
+# caculate V_K+1 using 'bias potnetials(heights, smaples, center) #calculate it's tempered height for V_K+1, using V_K, and update the 'heights' array.
+
+
+
+
+
+# for each protein, have some id-> yaml with these params which I will extract beforehand
+# second bias to constraint smaples to the non weired structures
+
+
+
+
+
+
+
+
 def decode_protein_complex(esm_protein: ESMProtein) -> ProteinComplex:
     return esm_protein.to_protein_complex().infer_oxygen()
 
@@ -140,6 +162,8 @@ def sample_from_sequence(
         torch.multinomial(probs.squeeze(0), num_samples=1).squeeze()
         for _ in range(temp_nums)
     ]
+    # 1. target distribution is the probability given only sequence
+    ref_probs = torch.softmax(probs.squeeze(0), dim =-1) #(L, 4096) with BOS/EOS
 
     # !!!
     # IGNORE THE SWAPBLOCKSTATE - this is the simplest case. Choose a single temperature (good one). After gibs step x times, update the hills (we need x samples to sample the hills), can use parrallel tracks to save time.
@@ -172,7 +196,7 @@ def sample_from_sequence(
                 temp_nums,
                 batch_protein_all_levels.sequence.shape[1] - 2,
                 nn_nums - 1,
-            ),
+            ), #(T=1, seq_len - bos/eos, gibs_update_per_step = 16-1)
             dtype=torch.long,
         ).to(device)
         decode_and_nearest_neighbors_index(

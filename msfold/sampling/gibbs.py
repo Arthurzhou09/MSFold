@@ -4,8 +4,9 @@ import logging
 
 import torch
 from esm.utils.constants import esm3 as C
-
+from msfold.sampling.md import MDBias
 logger = logging.getLogger(__name__)
+
 
 
 def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
@@ -28,6 +29,11 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     Returns:
         distribution: softmax(logits / temp) of shape [N_replicas, L, 4096].
     """
+    # new
+    ref_p = kwargs.get("ref_p")
+    mdbias: MDBias = kwargs.get("mdbias") 
+
+    #
     use_block = kwargs.get("block", True)
     if use_block:
         batch_nn_index = kwargs.get("batch_nn_index")
@@ -50,8 +56,12 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
 
 
     # Gaussian around the mode of the secondary structure. 
-    
+  
 
+    
+    temp_b = temp.view(-1,1,1)
+    v_old  = mdbias.bias_potentials(protein.structure)
+    old_ss_bias = torch.zeros_like(v_old)
     for i in range(seq_len - 2):
         j = update_order[:, i].to(batch_nn_index.device)
 
@@ -61,37 +71,62 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
 
         batch_idx_expanded = batch_idx.unsqueeze(1).expand_as(all_position_index)
 
-        #old_protein = protein.structure[batch_idx_expanded, all_position_index + 1].clone() - save block being updated before masking
+        old_state = protein.structure[batch_idx_expanded, all_position_index + 1].clone()
+        #- save block being updated before masking
         protein.structure[batch_idx_expanded, all_position_index + 1] = (
             C.STRUCTURE_MASK_TOKEN
         )
-
         with torch.no_grad():
             logits = client.logits(protein, config).logits.structure
-
+        
         selected_logits = logits[
             batch_idx_expanded, all_position_index + 1, :
         ]
         step_logits[batch_idx, j, :] = selected_logits[:, -1, :]
 
         probs = torch.softmax(
-            selected_logits / temp.unsqueeze(1).unsqueeze(2), dim=-1
+            selected_logits / temp.unsqueeze(1).unsqueeze(2),
+            dim=-1
         )
         b, m, num_classes = probs.shape
         probs_2d = probs.reshape(-1, num_classes)
         samples_2d = torch.multinomial(probs_2d, num_samples=1)
         new_state = samples_2d.reshape(b, m)
         protein.structure[batch_idx_expanded, all_position_index + 1] = new_state
-
+   
         # compute the CV for each proposed replica
-        # s_k = MLP(x_k) where x_k is the current state of the kth replica
+        # four things for num and denom
+        p_new_given_old = probs.gather(-1,new_state.unsqueeze(-1)).squeeze(-1) #sum(-1)
+        new_esm_p = ref_p[all_position_index+1: new_state] #sum(-1)
+        v_new = mdbias.bias_potentials(protein.structure)
+        new_ss_bias = 9999 #TODO
+
+        p_old_given_new = probs.gather(-1, old_state.unsqueeze(-1)).squeeze(-1) #sum(-1)
+        old_esm_p = ref_p[all_position_index + 1: old_state] #sum(-1) #ref =L,4096
+        #old_bias = mdbias.bias_potentials(old_state.structure)
+        #old_ss_bias = 9999 #TODO
+
+       
+        
+
+        # now, both the new bias and old one are computed. We can do metropolis acceptnace of which replicas in the ensemble to keep.
+                    
         # The block gets proposed from the well-tempered position marginals of a single masked forward:
         #       alpha =  min(1,
         #                    p_i(x'|x)*exp(-V_k(s_k))*Q(x|x') 
         #                  / p_i(x|x')*exp(-V_k(s_k))*Q(x'|x)
         #                   )
+        alpha = torch.min(1, (p_old_given_new*torch.exp(-v_new)*torch.exp(-new_ss_bias) * new_esm_p)/ 
+                    (p_new_given_old*torch.exp(-v_old)*torch.exp(-old_ss_bias) * old_esm_p) 
+                    )#(batch, )
+        accept  = torch.rand(batch_size, device = alpha.device) < alpha
+        protein.structure[batch_idx_expanded, all_position_index+1] = torch.where(
+            accept.unsqueeze(1), new_state, old_state
+        ) 
 
-        # now, both the new bias and old one are computed. We can do metropolis acceptnace of which replicas in the ensemble to keep.
+        v_old = torch.where(accept, v_new, v_old)
+        old_ss_bias = torch.where(accept, new_ss_bias, old_ss_bias)
+
 
         # Acceptance ratio of a intrareplica gibbs step: 
         #       alpha = min(1, exp(-(V_k(s_k+1) - V_k(s_k))) (N_replicas, blocksize)
@@ -140,3 +175,5 @@ def decode_and_nearest_neighbors_index(
         )
         sorted_index = torch.argsort(distance_matrix, dim=1)[:, 1:k]
         nn_index[i, :, :] = sorted_index
+
+        #ss = p.secondary_structure you need this for coils?
