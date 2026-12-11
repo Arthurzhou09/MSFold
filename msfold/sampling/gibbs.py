@@ -127,7 +127,13 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         v_old = torch.where(accept, v_new, v_old)
         old_ss_bias = torch.where(accept, new_ss_bias, old_ss_bias)
 
+    """
 
+    q_ratio = (q_old / q_new).prod(-1)                               # 16 factors, each ~O(1)
+    p_ratio = (ref_p[pos, new_state] / ref_p[pos, old_state]).prod(-1).pow(1.0 / temp)
+    alpha   = q_ratio * p_ratio * torch.exp(-(v_new - v_old)) * torch.exp(-(u_ss_new - u_ss_old))
+    accept  = torch.rand(batch_size, device=alpha.device) < alpha
+    """
         # Acceptance ratio of a intrareplica gibbs step: 
         #       alpha = min(1, exp(-(V_k(s_k+1) - V_k(s_k))) (N_replicas, blocksize)
         # Update the conformation using alpha
