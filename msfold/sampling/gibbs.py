@@ -32,9 +32,13 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     # new
     ref_p = kwargs.get("ref_p") 
     mdbias: MDBias | None = kwargs.get("mdbias") 
+    ss_mean = kwargs.get("ss_mean")
+    ss_sigma = kwargs.get("ss_sigma")
 
     if ref_p is None or mdbias is None:
         raise ValueError("ref_p and mdbias must be provided in kwargs.")
+    if ss_mean is None or ss_sigma is None:
+        raise ValueError("ss_mean and ss_sigma must be provided in kwargs.")
 
     #
     use_block = kwargs.get("block", True)
@@ -44,46 +48,40 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
 
     random_matrix = torch.rand(batch_size, seq_len - 2)
     update_order = torch.argsort(random_matrix, dim=1)
+    # (N, L-2)
 
     step_logits = torch.zeros(
         (batch_size, seq_len - 2, 4096), device=client.device
     )
-    batch_idx = torch.arange(batch_size, device=protein.structure.device)
-
-    # compute the current bias energy of the protein: (N_replicas)
-    # Draw samples from /pi_i,k for the ith sample in the kth iteration:
-    #  /pi_i,k(x) propr. p_i(x) * exp(-V_k(epsilon(x))
-    # Here, V_k is the bias potential and epsilon(x) (= MLP(x) = s_k) is the CV value.
-    # In well tempered metadynamics, V_k is updated as:
-    #   V_k+1 = V_k + beta_k(w) for each sample with a center at MLP(x_k).
-
-
-    # Gaussian around the mode of the secondary structure. 
-  
-
+    batch_idx = torch.arange(batch_size, device=protein.structure.device) #N, 
     
     temp_b = temp.view(-1,1,1) # do we need for the alpha?
     v_old  = mdbias.bias_potentials(protein.structure)
-    old_ss_bias = torch.zeros_like(v_old) # placeholder until the ss potential exists
-    # TODO: secondary-structure bias (old_ss_bias / new_ss_bias) goes into log_alpha below
-    for i in range(seq_len - 2):
+    old_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma) # U_ss(x), (N,)
+
+    for i in range(seq_len - 2): # pick a sequence position to center the block around.
         j = update_order[:, i].to(batch_nn_index.device)
+        #(N, L-2_ith) -> N Selecting the jth sequence position. 
 
         all_position_index = torch.cat(
             (batch_nn_index[batch_idx, j], j.unsqueeze(1)), dim=1
-        )
+        ) # (N, L, 15)[N (all replicas), N (the Lth position)] 
+        # = (N, 15) 
+        # cat adds the jth position to the end of the 15 nearest neighbors. (N,16)
+        
 
-        batch_idx_expanded = batch_idx.unsqueeze(1).expand_as(all_position_index)
+        batch_idx_expanded = batch_idx.unsqueeze(1).expand_as(all_position_index) # (N,1)-> (N, 16), duplicating columns
 
+        # protein: (N, L-2, 4096) structure tokens -> choose  all the replicas at the 16 positions.
         old_state = protein.structure[batch_idx_expanded, all_position_index + 1].clone()
-        #- save block being updated before masking
+
         protein.structure[batch_idx_expanded, all_position_index + 1] = (
             C.STRUCTURE_MASK_TOKEN
         )
         with torch.no_grad():
-            logits = client.logits(protein, config).logits.structure
-        
-        selected_logits = logits[
+            logits = client.logits(protein, config).logits
+
+        selected_logits = logits.structure[
             batch_idx_expanded, all_position_index + 1, :
         ]
         step_logits[batch_idx, j, :] = selected_logits[:, -1, :]
@@ -98,13 +96,15 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         new_state = samples_2d.reshape(b, m)
         protein.structure[batch_idx_expanded, all_position_index + 1] = new_state
    
-        # compute the CV for each proposed replica
-        # four things for num and denom
+        # new stuff
         q_new = probs.gather(-1,new_state.unsqueeze(-1)).squeeze(-1) #sum(-1)
         p_new = ref_p[all_position_index + 1, new_state] # (B, m)
         v_new = mdbias.bias_potentials(protein.structure)
-        new_ss_bias = secondary_structure_bias_potential(protein, client, mean, sigma) #torch.zeros_like(v_new) #TODO #mdbias.secondary_structure_potentials(protein.structure or something)
+        
+        # SS not using the masked strucutre
+        new_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma)
 
+        #old stuff
         q_old = probs.gather(-1, old_state.unsqueeze(-1)).squeeze(-1) # (B, m)
         p_old = ref_p[all_position_index + 1, old_state] # (B, m), ref = (L, 4096)
 
@@ -175,5 +175,3 @@ def decode_and_nearest_neighbors_index(
         )
         sorted_index = torch.argsort(distance_matrix, dim=1)[:, 1:k]
         nn_index[i, :, :] = sorted_index
-
-        #ss = p.secondary_structure you need this for coils?

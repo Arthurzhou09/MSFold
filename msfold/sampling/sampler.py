@@ -146,6 +146,8 @@ def sample_from_sequence(
     # New
     use_block_swaps = config.get("use_block_swaps", True)
     deposit_every = config.get("deposit_every", 10)
+    ss_mean = config["ss_mean"]    # target coil fraction (0-1)
+    ss_sigma = config["ss_sigma"]  # width of the coil-fraction restraint
     #state_file
     #sigma
     #h
@@ -185,7 +187,7 @@ def sample_from_sequence(
     # --- Initialize replicas ---
     protein_all_levels = [copy.deepcopy(protein) for _ in range(temp_nums)]
 
-    logits_config = LogitsConfig(structure=True, secondary_structure =True) #secondary_structure =True
+    logits_config = LogitsConfig(structure=True) # SS for the coil bias is computed separately in gibbs
     with torch.no_grad():
         logits = client.logits(protein, logits_config)
     scaled_logits = logits.logits.structure # (1, L+2, 4096) 
@@ -194,23 +196,15 @@ def sample_from_sequence(
         torch.multinomial(probs.squeeze(0), num_samples=1).squeeze()
         for _ in range(temp_nums)
     ] # N, 4096 
-    # new: compute secondary structure samples for each replica
-    """ss_scaled_logits = logits.logits.secondary_structure #(1, L+2, 11 (3 special and 8 real))
-    ss_probs = torch.softmax(ss_scaled_logits, dim=-1)
-    ss_samples = [
-        torch.multinomial(ss_probs.squeeze(0), num_samples=1).squeeze()
-        for _ in range(temp_nums)
-    ]"""
 
-    # 1. target distribution is the probability given only sequence
-    ref_probs = probs.squeeze(0) #(L, 4096) with BOS/EOS, already softmaxed
+    # 1) use esm protein ecndoing with just sequnce as the true P(X') (do this once and store it and use as the true P(X') for all the replicas). ALso need to replace their P_new and p_old with our P(x') (consistancy).
+    ref_probs = probs.squeeze(0) #(L+2, 4096) with BOS/EOS, softmaxed 
 
     # !!!
     # IGNORE THE SWAPBLOCKSTATE - this is the simplest case. Choose a single temperature (good one). After gibs step x times, update the hills (we need x samples to sample the hills), can use parrallel tracks to save time.
     # # save the output samples after each round of MD + CV space stuff. 
-    # 
-    # 
-    # 1) use esm protein ecndoing with just sequnce as the true P(X') (do this once and store it and use as the true P(X') for all the replicas). ALso need to replace their P_new and p_old with our P(x') (consistancy).
+    
+    
     # 2) just use the bias (the P(X) and P(x') cancel out with the p(x'|x) and p(x|x') so you left with the MLP biasing and the constant  biasing)
     # you will also need a second hill (besides the Guassian hill for WT-MD) that constraints samples to the predetermined distribution of secondary structures so that sampled structures are not weird and and unfolded. 
     # Add a probability that decays as you move away from the target distirbution.
@@ -284,6 +278,8 @@ def sample_from_sequence(
                     batch_nn_index=batch_nn_index,
                     ref_p=ref_probs,
                     mdbias=mdbias,
+                    ss_mean=ss_mean,
+                    ss_sigma=ss_sigma,
                 )
             else:
                 batch_adaptive_gibbs_step(
@@ -293,6 +289,8 @@ def sample_from_sequence(
                     temp_levels,
                     ref_p=ref_probs,
                     mdbias=mdbias,
+                    ss_mean=ss_mean,
+                    ss_sigma=ss_sigma,
                 )
 
             if step % deposit_every == 0:

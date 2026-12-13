@@ -5,8 +5,9 @@ import torch
 import torch.nn as nn
 from pathlib import Path
 import pickle
+from esm.esm.sdk.api import LogitsConfig
 from msfold.sampling.mlp import MLP
-
+from esm.esm.utils.constants.esm3 import SSE_8CLASS_TO_3CLASS_MAP
 
 def load_ckpt(path: Path, device) -> tuple[dict, dict]:
     """
@@ -110,21 +111,26 @@ class MDBias(nn.Module):
         return v_k
     
 
-#TODO: secondary structure bias potential
-# 
-def secondary_structure_bias_potential(protein, client, mean, sigma):
+SS3_COIL_IDS = [i +3 for i,v in enumerate(list(SSE_8CLASS_TO_3CLASS_MAP.values())) if v == "C"]   # special tokens [<pad>,<motif>,<unk>,H,E,C]
+
+@torch.no_grad()
+def secondary_structure_bias_potential(client, protein, mean, sigma):
     """
-    Apply a potential that penalizes sturctures which move away from the target ensemble distribution
+    Energy that penalizes structures whose coil fraction moves away from the target ensemble distribution.
+   
+    protein.secondary_structure must be None. Use a deterministic choice of SS logits.
     Args:
-        ss: secondary structure from client.decode(protein)
+        protein: batched protein tensor, structure (N, L+2) with BOS/EOS.
+        mean, sigma: target coil fraction and its width.
+    Returns:
+        (N,) energy.
     """
     ss_logits = client.logits(protein, LogitsConfig(secondary_structure=True)).logits.secondary_structure
 
-    length = torch.isin(ss, torch.tensor(CAN_SS_ID, device=ss.device)).sum()
-    coils = torch.isin(ss, torch.tensor(SS8_COIL_IDS, device=ss.device)).sum(-1)
-    frac = coils / length
+    ss= ss_logits[:, 1:-1, 3:].argmax(-1) + 3  # (N, L) real SS8 ids only, drop BOS/EOS
+    coil_frac = torch.isin(ss, torch.tensor(SS3_COIL_IDS, device=ss.device)).float().mean(-1)  # (N,)
 
-    return torch.exp(-0.5 *((frac - mean)/ sigma)**2)
+    return 0.5 * ((coil_frac - mean) / sigma) ** 2
 
 
 
