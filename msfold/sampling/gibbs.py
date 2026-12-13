@@ -6,7 +6,7 @@ import torch
 from esm.utils.constants import esm3 as C
 from msfold.sampling.md import MDBias
 logger = logging.getLogger(__name__)
-
+from msfold.sampling.md import secondary_structure_bias_potential
 
 
 def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
@@ -30,8 +30,11 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         distribution: softmax(logits / temp) of shape [N_replicas, L, 4096].
     """
     # new
-    ref_p = kwargs.get("ref_p")
-    mdbias: MDBias = kwargs.get("mdbias") 
+    ref_p = kwargs.get("ref_p") 
+    mdbias: MDBias | None = kwargs.get("mdbias") 
+
+    if ref_p is None or mdbias is None:
+        raise ValueError("ref_p and mdbias must be provided in kwargs.")
 
     #
     use_block = kwargs.get("block", True)
@@ -59,9 +62,10 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
   
 
     
-    temp_b = temp.view(-1,1,1)
+    temp_b = temp.view(-1,1,1) # do we need for the alpha?
     v_old  = mdbias.bias_potentials(protein.structure)
-    old_ss_bias = torch.zeros_like(v_old)
+    old_ss_bias = torch.zeros_like(v_old) # placeholder until the ss potential exists
+    # TODO: secondary-structure bias (old_ss_bias / new_ss_bias) goes into log_alpha below
     for i in range(seq_len - 2):
         j = update_order[:, i].to(batch_nn_index.device)
 
@@ -96,50 +100,40 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
    
         # compute the CV for each proposed replica
         # four things for num and denom
-        p_new_given_old = probs.gather(-1,new_state.unsqueeze(-1)).squeeze(-1) #sum(-1)
-        new_esm_p = ref_p[all_position_index+1: new_state] #sum(-1)
+        q_new = probs.gather(-1,new_state.unsqueeze(-1)).squeeze(-1) #sum(-1)
+        p_new = ref_p[all_position_index + 1, new_state] # (B, m)
         v_new = mdbias.bias_potentials(protein.structure)
-        new_ss_bias = 9999 #TODO
+        new_ss_bias = secondary_structure_bias_potential(protein, client, mean, sigma) #torch.zeros_like(v_new) #TODO #mdbias.secondary_structure_potentials(protein.structure or something)
 
-        p_old_given_new = probs.gather(-1, old_state.unsqueeze(-1)).squeeze(-1) #sum(-1)
-        old_esm_p = ref_p[all_position_index + 1: old_state] #sum(-1) #ref =L,4096
-        #old_bias = mdbias.bias_potentials(old_state.structure)
-        #old_ss_bias = 9999 #TODO
+        q_old = probs.gather(-1, old_state.unsqueeze(-1)).squeeze(-1) # (B, m)
+        p_old = ref_p[all_position_index + 1, old_state] # (B, m), ref = (L, 4096)
 
-       
-        
 
         # now, both the new bias and old one are computed. We can do metropolis acceptnace of which replicas in the ensemble to keep.
-                    
         # The block gets proposed from the well-tempered position marginals of a single masked forward:
         #       alpha =  min(1,
         #                    p_i(x'|x)*exp(-V_k(s_k))*Q(x|x') 
         #                  / p_i(x|x')*exp(-V_k(s_k))*Q(x'|x)
         #                   )
-        alpha = torch.min(1, (p_old_given_new*torch.exp(-v_new)*torch.exp(-new_ss_bias) * new_esm_p)/ 
-                    (p_new_given_old*torch.exp(-v_old)*torch.exp(-old_ss_bias) * old_esm_p) 
-                    )#(batch, )
-        accept  = torch.rand(batch_size, device = alpha.device) < alpha
+        """      alpha = torch.min(1,
+                          (q_old/q_new).prod(-1) * (p_new/p_old).prod(-1)
+                            * torch.exp(-(v_new - v_old)) 
+                            * torch.exp(-(new_ss_bias - old_ss_bias))
+                        ) #batch,"""
+        alpha = torch.min(0,
+                          (torch.log(q_old)-torch.log(q_new)).sum(-1) 
+                        + (torch.log(p_new)-torch.log(p_old)).sum(-1)
+                        - (v_new - v_old)
+                        - (new_ss_bias - old_ss_bias)
+                    )#batch
+
+        accept  = torch.log(torch.rand(batch_size, device = alpha.device)) < alpha
         protein.structure[batch_idx_expanded, all_position_index+1] = torch.where(
             accept.unsqueeze(1), new_state, old_state
         ) 
-
         v_old = torch.where(accept, v_new, v_old)
         old_ss_bias = torch.where(accept, new_ss_bias, old_ss_bias)
-
-    """
-
-    q_ratio = (q_old / q_new).prod(-1)                               # 16 factors, each ~O(1)
-    p_ratio = (ref_p[pos, new_state] / ref_p[pos, old_state]).prod(-1).pow(1.0 / temp)
-    alpha   = q_ratio * p_ratio * torch.exp(-(v_new - v_old)) * torch.exp(-(u_ss_new - u_ss_old))
-    accept  = torch.rand(batch_size, device=alpha.device) < alpha
-    """
-        # Acceptance ratio of a intrareplica gibbs step: 
-        #       alpha = min(1, exp(-(V_k(s_k+1) - V_k(s_k))) (N_replicas, blocksize)
-        # Update the conformation using alpha
-        #       yes_or_no = random_uniform(batch) < alpha # pick each idx with prob alpha
-        # Update the ensemble (revert the rejected ones to the old state)
-        #   protein.structure[batch_idx_expanded, all_position_index + 1] = torch.where(yes_or_no, new_state, old_state)
+     
 
     distribution = torch.softmax(
         step_logits / temp.unsqueeze(1).unsqueeze(2), dim=-1

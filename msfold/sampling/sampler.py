@@ -48,7 +48,28 @@ logger = logging.getLogger(__name__)
 # second bias to constraint smaples to the non weired structures
 
 
+from msfold.sampling.md import MDBias, load_ckpt
+def inialize_mdbias(config, device):
+    """Initialize MDBias object for metadynamics biasing.
 
+    Args:
+        config: Dictionary of hyperparameters (see configs/default.yaml).
+        device: "cuda", "cuda:0", or "cpu".
+
+    Returns:
+        MDBias object.
+    """
+    model, meta = load_ckpt(config["state_file"], device)
+
+    mdbias = MDBias(
+        model = model,
+        sigma = config["sigma"],
+        h = config["h"],
+        bias = config["gamma"],
+        n_cv = meta["n_cv"],
+    ).to(device)
+
+    return mdbias
 
 
 
@@ -122,8 +143,19 @@ def sample_from_sequence(
     concentration = config["concentration"]
     use_block = config.get("block", True)
 
+    # New
+    use_block_swaps = config.get("use_block_swaps", True)
+    deposit_every = config.get("deposit_every", 10)
+    #state_file
+    #sigma
+    #h
+    #gamma
+
     ensure_output_dir(output_dir)
     start_time = time.time()
+
+    # --- Initialize MDBias for metadynamics biasing ---
+    mdbias = inialize_mdbias(config, device)
 
     # --- Encode sequence ---
     protein = ESMProtein(sequence=sequence)
@@ -153,17 +185,25 @@ def sample_from_sequence(
     # --- Initialize replicas ---
     protein_all_levels = [copy.deepcopy(protein) for _ in range(temp_nums)]
 
-    logits_config = LogitsConfig(structure=True)
+    logits_config = LogitsConfig(structure=True, secondary_structure =True) #secondary_structure =True
     with torch.no_grad():
         logits = client.logits(protein, logits_config)
-    scaled_logits = logits.logits.structure
+    scaled_logits = logits.logits.structure # (1, L+2, 4096) 
     probs = torch.softmax(scaled_logits, dim=-1)
     samples = [
         torch.multinomial(probs.squeeze(0), num_samples=1).squeeze()
         for _ in range(temp_nums)
-    ]
+    ] # N, 4096 
+    # new: compute secondary structure samples for each replica
+    """ss_scaled_logits = logits.logits.secondary_structure #(1, L+2, 11 (3 special and 8 real))
+    ss_probs = torch.softmax(ss_scaled_logits, dim=-1)
+    ss_samples = [
+        torch.multinomial(ss_probs.squeeze(0), num_samples=1).squeeze()
+        for _ in range(temp_nums)
+    ]"""
+
     # 1. target distribution is the probability given only sequence
-    ref_probs = torch.softmax(probs.squeeze(0), dim =-1) #(L, 4096) with BOS/EOS
+    ref_probs = probs.squeeze(0) #(L, 4096) with BOS/EOS, already softmaxed
 
     # !!!
     # IGNORE THE SWAPBLOCKSTATE - this is the simplest case. Choose a single temperature (good one). After gibs step x times, update the hills (we need x samples to sample the hills), can use parrallel tracks to save time.
@@ -186,7 +226,7 @@ def sample_from_sequence(
         protein_all_levels[i].structure = samples[i]
         protein_all_levels[i].structure[0] = C.STRUCTURE_BOS_TOKEN
         protein_all_levels[i].structure[-1] = C.STRUCTURE_EOS_TOKEN
-
+        #protein_all_levels[i].secondary_structure = ss_samples[i] #new: add the ss
     batch_protein_all_levels = batch_esm_protein_tensors(protein_all_levels)
 
     # --- Initialize nearest-neighbor index ---
@@ -204,8 +244,11 @@ def sample_from_sequence(
         )
 
     # --- Sampling loop ---
-    samples_block = [] # TODO: store CVs for each sample, to track the biasing we do,  STORE V_k(s_k) for each step so we can update it.
+    samples_block = [] 
     samples_file_list = []
+    # for when use_block_swaps is False
+    alpha_current = torch.zeros(0)
+    swap_bool = torch.zeros(0, dtype=torch.bool)
 
     with torch.no_grad():
         progress = tqdm(
@@ -239,42 +282,41 @@ def sample_from_sequence(
                     logits_config,
                     temp_levels,
                     batch_nn_index=batch_nn_index,
+                    ref_p=ref_probs,
+                    mdbias=mdbias,
                 )
-                # return V_k
             else:
                 batch_adaptive_gibbs_step(
                     client,
                     batch_protein_all_levels,
                     logits_config,
                     temp_levels,
+                    ref_p=ref_probs,
+                    mdbias=mdbias,
                 )
+
+            if step % deposit_every == 0:
+                _ = mdbias.deposit_hills(batch_protein_all_levels.structure)
 
             # Block exchange
             # use plls tilted by V_k to determine swap 
             # we swap onlt the swap_blokc_num blocks
             # TODO: pass V function, and MLP
 
+            if use_block_swaps:
+                alpha_current, swap_bool = swap_block_state(
+                    batch_protein_all_levels,
+                    batch_nn_index,
+                    step,
+                    swap_block_nums,
+                    client=client,
+                    temp=temp_levels,
+                )
 
-            alpha_current, swap_bool = swap_block_state(
-                batch_protein_all_levels,
-                batch_nn_index,
-                step,
-                swap_block_nums,
-                client=client,
-                temp=temp_levels,
-            )
-            #TODO: return the post-block swap CV states to deposit hills.
-
-            # Gaussian hill add to Cv space centered at (s_k) to get v_k+1:
-            #   V_k+1 = V_k + Gaussian_hill_function_thing(V_k(s_k))
-            # TODO: make the biasing function
-
-            #TODO: Store V_k across steps
-
-            if step % 2 == 0:
-                accept_ratio[::2] = alpha_current[::2]
-            else:
-                accept_ratio[1::2] = alpha_current[1::2]
+                if step % 2 == 0:
+                    accept_ratio[::2] = alpha_current[::2]
+                else:
+                    accept_ratio[1::2] = alpha_current[1::2]
 
             total_nll = batch_cal_seq_likelihood(
                 client, protein.sequence, batch_protein_all_levels
@@ -291,32 +333,33 @@ def sample_from_sequence(
                 }
             )
 
-            # Adaptive temperature update
-            if step != 0:
-                gamma_c_dynamic = torch.where(
-                    (accept_ratio - alpha_star) < 0,
-                    torch.tensor(
-                        (1 - 0.234) / 0.234,
-                        device=accept_ratio.device,
-                        dtype=accept_ratio.dtype,
-                    ),
-                    torch.tensor(
-                        gamma_c,
-                        device=accept_ratio.device,
-                        dtype=accept_ratio.dtype,
-                    ),
-                )
-                temp_intervals = (
-                    temp_intervals
-                    + gamma_c_dynamic
-                    * (accept_ratio - alpha_star)
-                    / (step + 1) ** gamma_ksai
-                )
-                temp_intervals = torch.clamp(temp_intervals, max=log_max_intervals)
-                temp_levels = (
-                    sum_exponentials_after_inclusive(temp_intervals)
-                    + init_temp_min
-                )
+            if use_block_swaps:
+                # Adaptive temperature update
+                if step != 0:
+                    gamma_c_dynamic = torch.where(
+                        (accept_ratio - alpha_star) < 0,
+                        torch.tensor(
+                            (1 - 0.234) / 0.234,
+                            device=accept_ratio.device,
+                            dtype=accept_ratio.dtype,
+                        ),
+                        torch.tensor(
+                            gamma_c,
+                            device=accept_ratio.device,
+                            dtype=accept_ratio.dtype,
+                        ),
+                    )
+                    temp_intervals = (
+                        temp_intervals
+                        + gamma_c_dynamic
+                        * (accept_ratio - alpha_star)
+                        / (step + 1) ** gamma_ksai
+                    )
+                    temp_intervals = torch.clamp(temp_intervals, max=log_max_intervals)
+                    temp_levels = (
+                        sum_exponentials_after_inclusive(temp_intervals)
+                        + init_temp_min
+                    )
 
             # Checkpoint intermediate .pkl every 100 steps
             if (step + 1) % 100 == 0:
@@ -337,6 +380,9 @@ def sample_from_sequence(
             with open(block_filename, "wb") as f:
                 pickle.dump(samples_block, f)
             samples_file_list.append(block_filename)
+
+    # NEW: deposited hills (centers, heights) for checking the bias
+    torch.save(mdbias.state_dict(), f"{output_dir}/hills.pt")
 
     # --- Decode structures to PDB ---
     logger.info("Decoding structures to PDB...")
