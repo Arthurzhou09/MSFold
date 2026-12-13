@@ -24,4 +24,8 @@ deposit_every: 10
 state_file: 'file.ckpt'   
 sigma: 1.0         
 h: 1.0             
-gamma: 1.0          
+gamma: 10.0        
+
+#TODO: add true ss parameters for each protein
+ss_mean: 0.5       
+ss_sigma: 0.05
