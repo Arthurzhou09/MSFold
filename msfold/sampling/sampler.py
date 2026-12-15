@@ -273,8 +273,6 @@ def sample_from_sequence(
                     client, batch_protein_all_levels, protein, batch_nn_index
                 )
 
-            print("STARTING GIBBS:")
-            s = time.perf_counter()
             if use_block:
                 batch_adaptive_gibbs_step(
                     client,
@@ -300,7 +298,7 @@ def sample_from_sequence(
                     ss_mean=ss_mean,
                     ss_sigma=ss_sigma,
                 )
-            print(f"END WITH {time.perf_counter() - s:.6f} seconds")
+
             if step % deposit_every == 0:
                 _, _, h_new = mdbias.deposit_hills(batch_protein_all_levels.structure)
                 # one hill per replica, so record which sweep each of them came from
