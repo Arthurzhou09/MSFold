@@ -7,7 +7,7 @@ from esm.utils.constants import esm3 as C
 from msfold.sampling.md import MDBias
 logger = logging.getLogger(__name__)
 from msfold.sampling.md import secondary_structure_bias_potential
-
+import numpy as np
 
 def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     """One step of batched block Gibbs sampling for all replicas.
@@ -30,8 +30,9 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         distribution: softmax(logits / temp) of shape [N_replicas, L, 4096].
     """
     # new
-    ref_p = kwargs.get("ref_p") 
-    mdbias: MDBias | None = kwargs.get("mdbias") 
+    ref_p = kwargs.get("ref_p")
+    mdbias: MDBias | None = kwargs.get("mdbias")
+    ss_ctx = kwargs.get("ss_ctx")
     ss_mean = kwargs.get("ss_mean")
     ss_sigma = kwargs.get("ss_sigma")
 
@@ -39,6 +40,8 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         raise ValueError("ref_p and mdbias must be provided in kwargs.")
     if ss_mean is None or ss_sigma is None:
         raise ValueError("ss_mean and ss_sigma must be provided in kwargs.")
+    if ss_ctx is None:
+        raise ValueError("ss_ctx must be provided in kwargs.")
 
     #
     use_block = kwargs.get("block", True)
@@ -57,8 +60,11 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     
     temp_b = temp.view(-1,1,1) # do we need for the alpha?
     v_old  = mdbias.bias_potentials(protein.structure)
-    old_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma) # U_ss(x), (N,)
+    
+    old_ss_bias = secondary_structure_bias_potential(ss_ctx, protein.structure, ss_mean, ss_sigma) # U_ss(x), (N,)
+    #old_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma) # U_ss(x), (N,)
 
+    all_new_ss_bias =[]
     for i in range(seq_len - 2): # pick a sequence position to center the block around.
         j = update_order[:, i].to(batch_nn_index.device)
         #(N, L-2_ith) -> N Selecting the jth sequence position. 
@@ -102,7 +108,10 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         v_new = mdbias.bias_potentials(protein.structure)
         
         # SS not using the masked strucutre
-        new_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma)
+        new_ss_bias = secondary_structure_bias_potential(ss_ctx, protein.structure, ss_mean, ss_sigma)
+        """new_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma)"""
+
+        all_new_ss_bias.append(new_ss_bias.cpu())
 
         #old stuff
         q_old = probs.gather(-1, old_state.unsqueeze(-1)).squeeze(-1) # (B, m)
@@ -120,12 +129,12 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
                             * torch.exp(-(v_new - v_old)) 
                             * torch.exp(-(new_ss_bias - old_ss_bias))
                         ) #batch,"""
-        alpha = torch.min(0,
+        alpha = torch.clamp(
                           (torch.log(q_old)-torch.log(q_new)).sum(-1) 
                         + (torch.log(p_new)-torch.log(p_old)).sum(-1)
                         - (v_new - v_old)
-                        - (new_ss_bias - old_ss_bias)
-                    )#batch
+                        - (new_ss_bias - old_ss_bias),
+                        max=0)
 
         accept  = torch.log(torch.rand(batch_size, device = alpha.device)) < alpha
         protein.structure[batch_idx_expanded, all_position_index+1] = torch.where(
@@ -138,6 +147,7 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     distribution = torch.softmax(
         step_logits / temp.unsqueeze(1).unsqueeze(2), dim=-1
     )
+
     return distribution
 
 

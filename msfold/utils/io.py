@@ -1,8 +1,9 @@
-"""File I/O utilities: FASTA reading, CSV writing, output directories."""
+"""File I/O utilities: FASTA reading, CSV writing, hills writing, output directories."""
 
 import os
 import csv
 import json
+import pickle
 
 
 def read_fasta(fasta_path: str) -> str:
@@ -76,6 +77,28 @@ def write_samples_csv(samples, output_dir: str, filename: str = "samples.csv"):
         writer = csv.DictWriter(f, fieldnames=present, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(samples)
+
+
+def write_hills(output_dir: str, mdbias, steps, filename: str = "hills.pkl"):
+    """
+    Save mdbias WTMD parameters
+
+    Args:
+        output_dir: Directory to write into.
+        mdbias: MDBias holding the deposited centers and heights.
+        steps: Sweep index per deposited hill, same length as mdbias.heights.
+        filename: Output filename.
+    """
+    hills = {
+        "centers": mdbias.centers.detach().cpu().clone(),
+        "heights": mdbias.heights.detach().cpu().clone(),
+        "steps": list(steps),
+        "sigma": mdbias.sigma.detach().cpu().clone(),
+        "gamma": mdbias.bias,
+        "h": mdbias.h,
+    }
+    with open(os.path.join(output_dir, filename), "wb") as f:
+        pickle.dump(hills, f)
 
 
 def write_run_metadata(output_dir: str, metadata: dict):

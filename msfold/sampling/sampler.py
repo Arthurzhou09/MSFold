@@ -24,7 +24,7 @@ from msfold.sampling.gibbs import (
 from msfold.sampling.exchange import swap_block_state
 from msfold.scoring.sll import batch_cal_seq_likelihood, compute_sll
 from msfold.utils.batching import batch_esm_protein_tensors
-from msfold.utils.io import ensure_output_dir, write_samples_csv, write_run_metadata
+from msfold.utils.io import ensure_output_dir, write_samples_csv, write_run_metadata, write_hills
 from biotite.structure.io.xtc import XTCFile
 from biotite.structure.io.pdb import PDBFile
 from biotite.structure import AtomArray, stack
@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 # second bias to constraint smaples to the non weired structures
 
 
-from msfold.sampling.md import MDBias, load_ckpt
+from msfold.sampling.md import MDBias, load_ckpt, build_ss_context
 def inialize_mdbias(config, device):
     """Initialize MDBias object for metadynamics biasing.
 
@@ -63,7 +63,7 @@ def inialize_mdbias(config, device):
 
     mdbias = MDBias(
         model = model,
-        sigma = config["sigma"],
+        sigma = torch.tensor(config["sigma"]).to(device),
         h = config["h"],
         bias = config["gamma"],
         n_cv = meta["n_cv"],
@@ -147,7 +147,7 @@ def sample_from_sequence(
     use_block_swaps = config.get("use_block_swaps", True)
     deposit_every = config.get("deposit_every", 10)
     ss_mean = config["ss_mean"]    # target coil fraction (0-1)
-    ss_sigma = config["ss_sigma"]  # width of the coil-fraction restraint
+    ss_sigma = config["ss_sigma"] # width of the coil-fraction restraint
     #state_file
     #sigma
     #h
@@ -223,6 +223,9 @@ def sample_from_sequence(
         #protein_all_levels[i].secondary_structure = ss_samples[i] #new: add the ss
     batch_protein_all_levels = batch_esm_protein_tensors(protein_all_levels)
 
+    # --- Coil-fraction restraint: cache the decoder + mdtraj topology once ---
+    ss_ctx = build_ss_context(client, sequence_length - 2)
+
     # --- Initialize nearest-neighbor index ---
     if use_block:
         batch_nn_index = torch.zeros(
@@ -238,8 +241,9 @@ def sample_from_sequence(
         )
 
     # --- Sampling loop ---
-    samples_block = [] 
+    samples_block = []
     samples_file_list = []
+    hill_steps = []  # sweep index per deposited hill, saved alongside the hills
     # for when use_block_swaps is False
     alpha_current = torch.zeros(0)
     swap_bool = torch.zeros(0, dtype=torch.bool)
@@ -269,6 +273,8 @@ def sample_from_sequence(
                     client, batch_protein_all_levels, protein, batch_nn_index
                 )
 
+            print("STARTING GIBBS:")
+            s = time.perf_counter()
             if use_block:
                 batch_adaptive_gibbs_step(
                     client,
@@ -278,6 +284,7 @@ def sample_from_sequence(
                     batch_nn_index=batch_nn_index,
                     ref_p=ref_probs,
                     mdbias=mdbias,
+                    ss_ctx=ss_ctx,
                     ss_mean=ss_mean,
                     ss_sigma=ss_sigma,
                 )
@@ -289,17 +296,16 @@ def sample_from_sequence(
                     temp_levels,
                     ref_p=ref_probs,
                     mdbias=mdbias,
+                    ss_ctx=ss_ctx,
                     ss_mean=ss_mean,
                     ss_sigma=ss_sigma,
                 )
-
+            print(f"END WITH {time.perf_counter() - s:.6f} seconds")
             if step % deposit_every == 0:
-                _ = mdbias.deposit_hills(batch_protein_all_levels.structure)
+                _, _, h_new = mdbias.deposit_hills(batch_protein_all_levels.structure)
+                # one hill per replica, so record which sweep each of them came from
+                hill_steps.extend([step] * h_new.shape[0])
 
-            # Block exchange
-            # use plls tilted by V_k to determine swap 
-            # we swap onlt the swap_blokc_num blocks
-            # TODO: pass V function, and MLP
 
             if use_block_swaps:
                 alpha_current, swap_bool = swap_block_state(
@@ -372,6 +378,9 @@ def sample_from_sequence(
                 )
                 samples_block = []
 
+                # overwrite this each save. growing file
+                write_hills(output_dir, mdbias, hill_steps)
+
         # Save final block
         if samples_block:
             block_filename = f"{output_dir}/samples_block_final.pkl"
@@ -379,8 +388,8 @@ def sample_from_sequence(
                 pickle.dump(samples_block, f)
             samples_file_list.append(block_filename)
 
-    # NEW: deposited hills (centers, heights) for checking the bias
-    torch.save(mdbias.state_dict(), f"{output_dir}/hills.pt")
+        # Deposited bias: centers, heights, sigma, gamma, h and per-hill step
+        write_hills(output_dir, mdbias, hill_steps)
 
     # --- Decode structures to PDB ---
     logger.info("Decoding structures to PDB...")

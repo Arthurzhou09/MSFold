@@ -130,9 +130,6 @@ def swap_block_state(protein, batch_nn_index, step, swap_block_nums, client, tem
         else:
             swap_bool[current_level - 1] = 0
 
-        # get the CV of the new (potentially) swapped states
-        # return it so we know how to deposit the potential energy in CV space
-
 
     return alpha_current, swap_bool
 
