@@ -22,7 +22,7 @@ deposit_every: 1
 state_file: '/home/zhouarth/scratch/msfold/mlp/16_1145617268/best.pt' 
 #'/home/zhouarth/thesis/models/mlp/coil_filter/16_1145617268/best.pt'   
 sigma: [0.5, 0.4]        
-h: 0.25          
+h: 0.5          
 gamma: 6.0        
 
 #TODO: add true ss parameters for each protein
