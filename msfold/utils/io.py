@@ -60,7 +60,7 @@ def write_samples_csv(samples, output_dir: str, filename: str = "samples.csv"):
 
     Args:
         samples: List of dicts with keys: sample_id, replica_id, step,
-            temperature, nll, sll, ptm, plddt, structure_path.
+            temperature, nll, sll, ptm, plddt, structure_path, accept.
         output_dir: Directory to write into.
         filename: Output CSV filename.
     """
@@ -69,7 +69,7 @@ def write_samples_csv(samples, output_dir: str, filename: str = "samples.csv"):
     filepath = os.path.join(output_dir, filename)
     fieldnames = [
         "sample_id", "replica_id", "step", "temperature",
-        "nll", "sll", "ptm", "plddt", "structure_path", "frame"
+        "nll", "sll", "ptm", "plddt", "structure_path", "frame", "accept"
     ]
     # Only write fields that are present
     present = [k for k in fieldnames if k in samples[0]]
