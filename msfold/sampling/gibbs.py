@@ -28,6 +28,7 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
 
     Returns:
         distribution: softmax(logits / temp) of shape [N_replicas, L, 4096].
+        accept_rate: [N_replicas] fraction of the sweep's block moves accepted.
     """
     # new
     ref_p = kwargs.get("ref_p")
@@ -60,6 +61,7 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
     
     temp_b = temp.view(-1,1,1) # do we need for the alpha?
     v_old  = mdbias.bias_potentials(protein.structure)
+    n_accept = torch.zeros(batch_size, device=protein.structure.device)
     
     old_ss_bias = secondary_structure_bias_potential(ss_ctx, protein.structure, ss_mean, ss_sigma) # U_ss(x), (N,)
     #old_ss_bias = secondary_structure_bias_potential(client, protein, ss_mean, ss_sigma) # U_ss(x), (N,)
@@ -142,13 +144,14 @@ def batch_adaptive_gibbs_step(client, protein, config, temp, **kwargs):
         ) 
         v_old = torch.where(accept, v_new, v_old)
         old_ss_bias = torch.where(accept, new_ss_bias, old_ss_bias)
-     
+        n_accept += accept.float()
+
 
     distribution = torch.softmax(
         step_logits / temp.unsqueeze(1).unsqueeze(2), dim=-1
     )
 
-    return distribution
+    return distribution, n_accept / (seq_len - 2)
 
 
 def decode_and_nearest_neighbors_index(

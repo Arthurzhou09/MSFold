@@ -274,7 +274,7 @@ def sample_from_sequence(
                 )
 
             if use_block:
-                batch_adaptive_gibbs_step(
+                _, accept_rate = batch_adaptive_gibbs_step(
                     client,
                     batch_protein_all_levels,
                     logits_config,
@@ -287,7 +287,7 @@ def sample_from_sequence(
                     ss_sigma=ss_sigma,
                 )
             else:
-                batch_adaptive_gibbs_step(
+                _, accept_rate = batch_adaptive_gibbs_step(
                     client,
                     batch_protein_all_levels,
                     logits_config,
@@ -332,6 +332,8 @@ def sample_from_sequence(
                     "structure": batch_protein_all_levels.structure.cpu().clone(),
                     "nll": total_nll.cpu().clone(),
                     "swap": swap_bool.cpu().clone(),
+                    # fraction of this sweep's block moves accepted, per replica
+                    "accept": accept_rate.cpu().clone(),
                 }
             )
 
@@ -426,7 +428,10 @@ def sample_from_sequence(
                         "ptm": p.ptm.item() if p.ptm is not None else None,
                         "plddt": p.plddt.mean().item() if p.plddt is not None else None,
                         "structure_path": f"replica_id_{j}/trajectory.xtc",
-                        "frame": len(all_atom_arr[j]) - 1
+                        "frame": len(all_atom_arr[j]) - 1,
+                        "accept": (
+                            x["accept"][j].item() if x.get("accept") is not None else None
+                        ),
                     }
                 )
 
