@@ -1,4 +1,4 @@
-# Repulsion sweep 2/10 for protein 16: gamma ladder: bias ceiling ~2x gamma=10, otherwise identical to 0_1shg_wtmd_16
+# Repulsion sweep 2/25 for protein 16: gamma ladder: bias ceiling ~2x gamma=10, otherwise identical to 0_1shg_wtmd_16
 # Baseline for comparison: configs/16/0_shg_wtmd_16.yaml (gamma 6.0, h 0.5, sigma [0.5, 0.4]).
 # Only gamma / h / sigma differ across this sweep; everything else is pinned to the baseline.
 

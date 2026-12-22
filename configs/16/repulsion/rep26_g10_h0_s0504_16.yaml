@@ -1,0 +1,34 @@
+# Zero-bias baseline for the 25-cell repulsion sweep, protein 16.
+# h = 0 makes every deposited hill height exactly 0 (tempered_height = h * exp(-V/(gamma-1))),
+# so V(s) == 0 for the whole run and the Metropolis bias term -(V_new - V_old) drops out.
+# This samples P_ESM(x) * exp(-U_ss(x)) unbiased, while hills.pkl still records the CV
+# trajectory (centers) for every sample -- the reference every reweighted FES is checked against.
+# gamma and sigma are inert here; they are left at the sweep center (rep11) for bookkeeping.
+
+init_temp_min: 0.5 #0.5 is safer
+init_temp_max: 0.5
+temp_nums: 10
+total_steps: 500
+alpha_star: 0.234
+gamma_c: 0.25
+gamma_ksai: 0.6
+anchor_max: 30
+anchor_min: 0.5
+swap_block_nums: 3
+max_interval: 2.0
+block_reset: 25
+nn_nums: 16
+concentration: 2
+block: true
+
+# WT-MetaD (method 1)
+use_block_swaps: false
+deposit_every: 1
+state_file: '/home/zhouarth/scratch/msfold/mlp/16_1145617268/best.pt'
+sigma: [0.5, 0.4]
+h: 0.0
+gamma: 10.0
+
+#TODO: add true ss parameters for each protein
+ss_mean: 0.4796
+ss_sigma: 0.0376
